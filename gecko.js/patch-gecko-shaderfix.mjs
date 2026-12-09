@@ -117,58 +117,62 @@ if (!src.includes(PROXY_TO)) {
 // -- then the setTimeout(0) resumes the thread. Every other thread's entry is also
 // promising but never hits a Suspending import, so it runs straight through (returning
 // an already-resolved Promise); no collateral, no other op changes its block model.
-const SUSP_FROM = 'gl_present_yield: _gl_present_yield,';
-const SUSP_TO = 'gl_present_yield: new WebAssembly.Suspending(_gl_present_yield),';
-if (!src.includes(SUSP_TO)) {
-  if (!src.includes(SUSP_FROM)) {
-    console.error('patch-gecko-shaderfix: gl_present_yield import site not found; emscripten output may have changed -- update this patch.');
-    process.exit(1);
+if (process.env.NO_JSPI === '1') {
+  console.log('patch-gecko-shaderfix: NO_JSPI=1 -- skipping manual JSPI patch (Patch 3)');
+} else {
+  const SUSP_FROM = 'gl_present_yield: _gl_present_yield,';
+  const SUSP_TO = 'gl_present_yield: new WebAssembly.Suspending(_gl_present_yield),';
+  if (!src.includes(SUSP_TO)) {
+    if (!src.includes(SUSP_FROM)) {
+      console.error('patch-gecko-shaderfix: gl_present_yield import site not found; emscripten output may have changed -- update this patch.');
+      process.exit(1);
+    }
+    src = src.replace(SUSP_FROM, SUSP_TO);
+    console.log('patch-gecko-shaderfix: wrapped gl_present_yield import with WebAssembly.Suspending in ' + path);
   }
-  src = src.replace(SUSP_FROM, SUSP_TO);
-  console.log('patch-gecko-shaderfix: wrapped gl_present_yield import with WebAssembly.Suspending in ' + path);
-}
-// invokeEntryPoint: run the thread main on a promising stack. The thread main may
-// suspend (RenderThread) and run forever (its message loop), so finish() -- which
-// exits the pthread -- must wait for the returned Promise instead of running inline.
-const ENTRY_FROM =
-  '  var result = getWasmTableEntry(ptr)(arg);\n' +
-  '  checkStackCookie();\n' +
-  '  function finish(result) {\n' +
-  '    // In MINIMAL_RUNTIME the noExitRuntime concept does not apply to\n' +
-  '    // pthreads. To exit a pthread with live runtime, use the function\n' +
-  '    // emscripten_unwind_to_js_event_loop() in the pthread body.\n' +
-  '    if (keepRuntimeAlive()) {\n' +
-  '      EXITSTATUS = result;\n' +
-  '      return;\n' +
-  '    }\n' +
-  '    __emscripten_thread_exit(result);\n' +
-  '  }\n' +
-  '  finish(result);\n';
-const ENTRY_TO =
-  '  // [manual JSPI] promising entry so gl_present_yield (SwapBuffers) can suspend.\n' +
-  '  var result = WebAssembly.promising(getWasmTableEntry(ptr))(arg);\n' +
-  '  function finish(result) {\n' +
-  '    checkStackCookie();\n' +
-  '    if (keepRuntimeAlive()) {\n' +
-  '      EXITSTATUS = result;\n' +
-  '      return;\n' +
-  '    }\n' +
-  '    __emscripten_thread_exit(result);\n' +
-  '  }\n' +
-  '  // Mirror the onmessage(\'run\') try/catch: WebAssembly.promising turns a\n' +
-  '  // synchronous throw inside the entry into a Promise rejection, so the try/catch\n' +
-  '  // around invokeEntryPoint no longer sees it. \'unwind\' (thrown by\n' +
-  '  // emscripten_unwind_to_js_event_loop -- the normal keep-the-thread-alive signal,\n' +
-  '  // a real throw here because we are NOT global -sJSPI) must be swallowed; anything\n' +
-  '  // else is re-thrown so the worker still surfaces real pthread crashes.\n' +
-  '  result.then(finish, (ex) => { if (ex != "unwind") throw ex; });\n';
-if (!src.includes('[manual JSPI] promising entry')) {
-  if (!src.includes(ENTRY_FROM)) {
-    console.error('patch-gecko-shaderfix: invokeEntryPoint body not found; emscripten output may have changed -- update this patch.');
-    process.exit(1);
+  // invokeEntryPoint: run the thread main on a promising stack. The thread main may
+  // suspend (RenderThread) and run forever (its message loop), so finish() -- which
+  // exits the pthread -- must wait for the returned Promise instead of running inline.
+  const ENTRY_FROM =
+    '  var result = getWasmTableEntry(ptr)(arg);\n' +
+    '  checkStackCookie();\n' +
+    '  function finish(result) {\n' +
+    '    // In MINIMAL_RUNTIME the noExitRuntime concept does not apply to\n' +
+    '    // pthreads. To exit a pthread with live runtime, use the function\n' +
+    '    // emscripten_unwind_to_js_event_loop() in the pthread body.\n' +
+    '    if (keepRuntimeAlive()) {\n' +
+    '      EXITSTATUS = result;\n' +
+    '      return;\n' +
+    '    }\n' +
+    '    __emscripten_thread_exit(result);\n' +
+    '  }\n' +
+    '  finish(result);\n';
+  const ENTRY_TO =
+    '  // [manual JSPI] promising entry so gl_present_yield (SwapBuffers) can suspend.\n' +
+    '  var result = WebAssembly.promising(getWasmTableEntry(ptr))(arg);\n' +
+    '  function finish(result) {\n' +
+    '    checkStackCookie();\n' +
+    '    if (keepRuntimeAlive()) {\n' +
+    '      EXITSTATUS = result;\n' +
+    '      return;\n' +
+    '    }\n' +
+    '    __emscripten_thread_exit(result);\n' +
+    '  }\n' +
+    '  // Mirror the onmessage(\'run\') try/catch: WebAssembly.promising turns a\n' +
+    '  // synchronous throw inside the entry into a Promise rejection, so the try/catch\n' +
+    '  // around invokeEntryPoint no longer sees it. \'unwind\' (thrown by\n' +
+    '  // emscripten_unwind_to_js_event_loop -- the normal keep-the-thread-alive signal,\n' +
+    '  // a real throw here because we are NOT global -sJSPI) must be swallowed; anything\n' +
+    '  // else is re-thrown so the worker still surfaces real pthread crashes.\n' +
+    '  result.then(finish, (ex) => { if (ex != "unwind") throw ex; });\n';
+  if (!src.includes('[manual JSPI] promising entry')) {
+    if (!src.includes(ENTRY_FROM)) {
+      console.error('patch-gecko-shaderfix: invokeEntryPoint body not found; emscripten output may have changed -- update this patch.');
+      process.exit(1);
+    }
+    src = src.replace(ENTRY_FROM, ENTRY_TO);
+    console.log('patch-gecko-shaderfix: made the pthread entry (invokeEntryPoint) promising in ' + path);
   }
-  src = src.replace(ENTRY_FROM, ENTRY_TO);
-  console.log('patch-gecko-shaderfix: made the pthread entry (invokeEntryPoint) promising in ' + path);
 }
 
 writeFileSync(path, src);

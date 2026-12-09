@@ -29,7 +29,7 @@ name: build-and-release
 
 on:
   push:
-    branches: ['master']
+    branches: ['master', 'nojspi-ios']
     tags: ['v*']
   workflow_dispatch:
 
@@ -48,10 +48,11 @@ env:
   PNPM_VERSION: '9.12.0'         # matches root package.json "packageManager"
   MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
   MACH_NO_TERMINAL_FOOTER: '1'
+  NO_JSPI: '1'                   # iOS<27 build: no JSPI, #glout present path
 
 jobs:
   build:
-    runs-on: firefox
+    runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
       - name: Checkout the embedder + build harness (this repo)
@@ -81,15 +82,15 @@ jobs:
           echo "new_version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
           echo ">> version=${PKG_VERSION} tag=${TAG} new_version=${NEW_VERSION}"
 
-      # - name: Free up disk space (Gecko objdir is ~26 GB)
-      #   uses: jlumbroso/free-disk-space@main
-      #   with:
-      #     tool-cache: true
-      #     android: true
-      #     dotnet: true
-      #     haskell: true
-      #     large-packages: true
-      #     swap-storage: true
+      - name: Free up disk space (Gecko objdir is ~26 GB)
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
 
       - name: Install build prerequisites (clang/libclang for bindgen, etc.)
         run: |
@@ -187,7 +188,7 @@ jobs:
           # Engine LTO is intentionally OFF (LTO=1 would need a ~64 GiB+ runner; this one
           # OOM-kills the LTO link). RELEASE still gives -O3 + wasm-opt over the module.
           ulimit -s unlimited || ulimit -s 524288 || true
-          make libxul RELEASE=1   # firefox cloned; vendor -> mach build (+relink) -> build-lib.sh -> rspack
+          make libxul RELEASE=1 NO_JSPI=1   # firefox cloned; vendor -> mach build (+relink) -> build-lib.sh -> rspack
 
       - name: Show link errors on failure
         if: failure()
@@ -236,7 +237,7 @@ jobs:
         run: |
           export GECKO_OBJDIR="${{ github.workspace }}/obj-full-emscripten-release"
           make chrome-assets
-          VITE_PUTER_BRANDING=1 pnpm --filter chrome-demo build
+          VITE_NO_JSPI=1 VITE_PUTER_BRANDING=1 pnpm --filter chrome-demo build
           tar -C demo/chrome -czf chrome-demo-${{ steps.version.outputs.tag }}.tar.gz dist
           ls -la chrome-demo-*.tar.gz
 

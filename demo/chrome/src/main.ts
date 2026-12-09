@@ -220,7 +220,11 @@ const startBtn = document.getElementById("start-btn") as HTMLButtonElement;
 // into the glue at link time) -- without it the wasm won't run. Feature-detect
 // and keep Launch greyed out when it's missing; Firefox has JSPI behind an
 // about:config flag, so give Firefox users the recipe.
+// VITE_NO_JSPI=1 marks a build of the engine without JSPI (iOS < 27 compatible).
+const noJspiBuild =
+  (import.meta as { env?: Record<string, string> }).env?.VITE_NO_JSPI === "1";
 const hasJspi =
+  noJspiBuild ||
   typeof (WebAssembly as { Suspending?: unknown }).Suspending === "function" &&
   typeof (WebAssembly as { promising?: unknown }).promising === "function";
 if (!hasJspi) {

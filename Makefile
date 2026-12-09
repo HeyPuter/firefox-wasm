@@ -24,6 +24,13 @@ ROOT        := $(CURDIR)
 FIREFOX_URL := https://github.com/HeyPuter/firefox.git
 FIREFOX_REF := 2e1e835a5da5907e5ceef19aade58a7493f1e34d
 
+# NO_JSPI=1: build without WebAssembly JSPI (for iOS < 27 Safari). Applies
+# gecko.js/patches/gecko-nojspi-present.patch to the Gecko checkout (SwapBuffers goes back
+# to the transferToImageBitmap -> postMessage -> #glout path) and skips the manual JSPI
+# wiring in patch-gecko-shaderfix.mjs.
+NO_JSPI ?=
+export NO_JSPI
+
 # Pinned, repo-local emscripten. `make emsdk` clones the emsdk meta-repo here,
 # installs + activates this version, and applies the WasmFS WISP-socket patches
 # so WASMFS=1 builds keep working TCP sockets (patch-emsdk-wasmfs.mjs +
@@ -110,6 +117,10 @@ firefox/.git:
 	git -C firefox remote add origin $(FIREFOX_URL) 2>/dev/null || true
 	git -C firefox fetch --depth 1 origin $(FIREFOX_REF)
 	git -C firefox checkout -q --detach FETCH_HEAD
+	@if [ "$(NO_JSPI)" = "1" ]; then \
+	  echo ">> NO_JSPI: applying gecko-nojspi-present.patch"; \
+	  git -C firefox apply --whitespace=nowarn "$(CURDIR)/gecko.js/patches/gecko-nojspi-present.patch" || exit 1; \
+	fi
 	@echo ">> firefox at $$(git -C firefox rev-parse --short HEAD)"
 
 vendor: firefox

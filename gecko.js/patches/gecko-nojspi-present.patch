@@ -1,0 +1,87 @@
+--- a/gfx/gl/GLContextProviderEmscripten.cpp
++++ b/gfx/gl/GLContextProviderEmscripten.cpp
+@@ -52,12 +52,6 @@
+   return gecko_gl_passthrough_enabled && gecko_gl_passthrough_enabled() != 0;
+ }
+ 
+-// JSPI yield (gecko.js/build/gl-present.js, marked __async): suspends the calling
+-// Renderer thread for one macrotask so its worker event loop runs, which is when the
+-// browser implicit-presents the OffscreenCanvas to its #screen placeholder. Requires
+-// the final link's -sJSPI.
+-extern "C" void gl_present_yield(void);
+-
+ // Host-GPU image passthrough: when the compositor GL context is created on the
+ // Renderer thread, record this thread's id + install the JS handler that uploads
+ // host-decoded VideoFrames into this context (see hostimg-bridge.js,
+@@ -240,14 +234,55 @@
+ 
+   bool SwapBuffers() override {
+     if (!mPresent) return true;
+-    // This (Renderer) thread owns #screen's transferred OffscreenCanvas, and the
+-    // context has explicitSwapControl + no offscreen back buffer, so the browser
+-    // implicit-presents it to the #screen placeholder when this thread yields to its
+-    // worker event loop. A Gecko thread otherwise runs a blocking loop and never
+-    // yields, so yield here via JSPI: gl_present_yield suspends the wasm stack for one
+-    // macrotask (the present fires during it), then we resume. No
+-    // transferToImageBitmap / postMessage / #glout overlay -- #screen shows the frame.
+-    gl_present_yield();
++    // NO_JSPI build (iOS < 27): present EXPLICITLY. The compositor context is LOCAL on
++    // this (Renderer) worker (its canvas is the OffscreenCanvas transferred from
++    // #screen), but a Gecko thread never yields to its JS event loop, so the implicit
++    // swap never fires. Grab the frame as an ImageBitmap and post it to the main
++    // thread, where a bitmaprenderer canvas (#glout, overlaid on #screen) displays it.
++    if (!mPresentSetup) {
++      mPresentSetup = true;
++      MAIN_THREAD_EM_ASM(
++          {
++            var w = PThread.pthreads[$0];
++            if (!w) return;
++            var screen = document.querySelector('#screen');
++            var o = document.getElementById('glout');
++            if (!o) {
++              o = document.createElement('canvas');
++              o.id = 'glout';
++              o.width = screen.width;
++              o.height = screen.height;
++              // Overlay exactly on #screen (inside its position:relative wrapper) but
++              // transparent to input. Size follows the wrapper box (100%), not the
++              // viewport, since the canvas lives inside a wrapper element.
++              o.style.position = 'absolute';
++              o.style.border = 'none';
++              o.style.left = '0';
++              o.style.top = '0';
++              o.style.width = '100%';
++              o.style.height = '100%';
++              o.style.pointerEvents = 'none';
++              (screen.parentNode || document.body).appendChild(o);
++            }
++            var bctx = o.getContext('bitmaprenderer');
++            w.addEventListener('message', function(e) {
++              if (e.data && e.data.__glpresent && e.data.bmp) {
++                try { bctx.transferFromImageBitmap(e.data.bmp); } catch (err) {}
++              }
++            });
++          },
++          (int)(uintptr_t)pthread_self());
++    }
++    EM_ASM({
++      var gl = GL.currentContext && GL.currentContext.GLctx;
++      if (gl && gl.canvas && gl.canvas.transferToImageBitmap) {
++        var bmp = gl.canvas.transferToImageBitmap();
++        var m = {};
++        m.__glpresent = 1;
++        m.bmp = bmp;
++        self.postMessage(m, [bmp]);
++      }
++    });
+     return true;
+   }
+ 
+@@ -269,6 +304,7 @@
+ 
+   EMSCRIPTEN_WEBGL_CONTEXT_HANDLE mContext;
+   bool mPresent;
++  bool mPresentSetup = false;  // one-time #glout bitmaprenderer + worker listener setup
+ };
+ 
+ // -- Provider statics --------------------------------------------------------
